@@ -1,0 +1,7 @@
+.env
+.DS_Store
+/slotbook
+/web/node_modules/
+/web/dist/
+/output/
+.playwright-cli/

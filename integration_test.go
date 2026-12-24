@@ -186,6 +186,15 @@ func TestHistoryAndAccess(t *testing.T) {
 	body := map[string]any{"startsAt": at}
 	check(t, request(h, client, "POST", first+"/bookings", body), 201, nil)
 	check(t, request(h, client, "POST", first+"/bookings", body), 409, nil)
+	if updated, _ := publish(t, h, a, 2); updated != first {
+		t.Fatal("calendar URL changed after editing capacity")
+	}
+	public := request(h, nil, "GET", first, nil)
+	var view struct{ Slots []slot }
+	check(t, public, 200, &view)
+	if len(view.Slots) == 0 || view.Slots[0].Remaining != 1 || bytes.Contains(public.Body.Bytes(), []byte("+7999")) {
+		t.Fatal("incorrect public availability or exposed phone")
+	}
 	check(t, request(h, client, "POST", second+"/bookings", map[string]any{"startsAt": at.Add(time.Hour)}), 201, nil)
 	var agenda []appointment
 	check(t, request(h, a, "GET", "/api/agenda", nil), 200, &agenda)

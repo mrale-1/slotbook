@@ -5,7 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"mime"
@@ -34,7 +33,11 @@ func main() {
 }
 
 func run(ctx context.Context) error {
-	db, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		return errors.New("set DATABASE_URL to the Slotbook PostgreSQL database")
+	}
+	db, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return err
 	}
@@ -141,6 +144,6 @@ func reply(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
-		log.Print(fmt.Errorf("encode response: %w", err))
+		log.Printf("encode response: %v", err)
 	}
 }
