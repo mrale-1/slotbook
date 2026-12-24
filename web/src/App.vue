@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { LogOut } from '@lucide/vue'
-import { api, message, getSession, session, type Session } from './api'
+import { api, message, getSession, session, sessionChanges, type Session } from './api'
 import IdentityForm from './IdentityForm.vue'
 import CalendarArt from './CalendarArt.vue'
 import Schedule from './Schedule.vue'
@@ -16,6 +16,7 @@ const admin = computed(() => session.value.calendar)
 const ready = ref(false)
 const error = ref('')
 const home = computed(() => admin.value ? '/schedule' : '/bookings')
+sessionChanges.onmessage = () => location.reload()
 
 onMounted(async () => {
   try {

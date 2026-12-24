@@ -100,6 +100,55 @@ func publish(t *testing.T, h http.Handler, admin *http.Cookie, capacity int) (st
 	return "/api/calendars/" + c.Slug, tomorrow.Add(9 * time.Hour)
 }
 
+func TestLoginCheck(t *testing.T) {
+	h := testServer(t).routes()
+	checkPhone := func(phone string, status int) {
+		t.Helper()
+		w := request(h, nil, "POST", "/api/session/check", map[string]string{"phone": phone})
+		check(t, w, status, nil)
+		if len(w.Result().Cookies()) != 0 {
+			t.Fatal("check must not create a session")
+		}
+	}
+	checkPhone("123", 400)
+	checkPhone("+7 (999) 000-00-10", 404)
+	login(t, h, 10)
+	checkPhone("8 999 000 00 10", 204)
+	checkPhone("+7 (999) 000-00-10", 204)
+	check(t, request(h, nil, "GET", "/api/bookings", nil), 401, nil)
+}
+
+func TestSplitCalendar(t *testing.T) {
+	h := testServer(t).routes()
+	owner, client := login(t, h, 1), login(t, h, 10)
+	path, at := publish(t, h, owner, 1)
+	day := (int(at.Weekday())+6)%7 + 1
+	week := schedule{Capacity: 1, Hours: []workday{{day, 960, 1200}, {day, 540, 840}}}
+	check(t, request(h, owner, "PUT", "/api/schedule", week), 200, nil)
+	var me struct{ Calendar calendar }
+	check(t, request(h, owner, "GET", "/api/me", nil), 200, &me)
+	if len(me.Calendar.Hours) != 2 || me.Calendar.Hours[0].Start != 540 {
+		t.Fatal("wrong saved intervals")
+	}
+	var public struct{ Slots []slot }
+	check(t, request(h, nil, "GET", path, nil), 200, &public)
+	if len(public.Slots) < 9 || !public.Slots[5].StartsAt.Equal(at.Add(7*time.Hour)) {
+		t.Fatal("wrong public intervals")
+	}
+	for _, shift := range []int{5, 6, 11} {
+		check(t, request(h, client, "POST", path+"/bookings", map[string]any{"startsAt": at.Add(time.Duration(shift) * time.Hour)}), 409, nil)
+	}
+	check(t, request(h, client, "POST", path+"/bookings", map[string]any{"startsAt": at.Add(7 * time.Hour)}), 201, nil)
+	week.Hours = []workday{{day, 540, 840}, {day, 780, 1080}}
+	check(t, request(h, owner, "PUT", "/api/schedule", week), 400, nil)
+	week.Hours = week.Hours[:1]
+	check(t, request(h, owner, "PUT", "/api/schedule", week), 409, nil)
+	check(t, request(h, owner, "GET", "/api/me", nil), 200, &me)
+	if len(me.Calendar.Hours) != 2 {
+		t.Fatal("failed edit changed schedule")
+	}
+}
+
 func TestCapacity(t *testing.T) {
 	for _, capacity := range []int{1, 3} {
 		t.Run(fmt.Sprint(capacity), func(t *testing.T) {
@@ -213,6 +262,62 @@ func TestHistoryAndAccess(t *testing.T) {
 	check(t, request(h, a, "GET", "/api/bookings", nil), 200, &items)
 	if len(items) != 0 {
 		t.Fatal("leaked visits")
+	}
+}
+
+func TestDemoWebhooks(t *testing.T) {
+	s := testServer(t)
+	const list = "/api/demo/webhooks"
+	const send = list + "/test"
+	external := s.routes()
+	check(t, request(external, nil, "GET", "/demo/webhooks", nil), 404, nil)
+	check(t, request(external, nil, "GET", list, nil), 404, nil)
+	check(t, request(external, nil, "POST", send, nil), 404, nil)
+	check(t, request(external, nil, "POST", "/demo/webhook", nil), 404, nil)
+
+	receiver := httptest.NewServer(api(demoWebhook))
+	defer receiver.Close()
+	s.demoURL = receiver.URL
+	h := s.routes()
+	var result struct {
+		Status int
+		Event  event
+	}
+	check(t, request(h, nil, "POST", send, nil), 200, &result)
+	if result.Status != 204 || result.Event.Type != "booking.created" || result.Event.ID == "" {
+		t.Fatalf("invalid demo response: %+v", result)
+	}
+	var bookings int
+	if err := s.db.QueryRow(t.Context(), "SELECT count(*) FROM bookings").Scan(&bookings); err != nil || bookings != 0 {
+		t.Fatalf("demo created %d bookings, err %v", bookings, err)
+	}
+	type row struct {
+		Attempts int
+		SentAt   *time.Time
+	}
+	var entries []row
+	check(t, request(h, nil, "GET", list, nil), 200, &entries)
+	if len(entries) != 0 {
+		t.Fatal("test event entered outbox")
+	}
+	path, at := publish(t, h, login(t, h, 1), 1)
+	check(t, request(h, login(t, h, 10), "POST", path+"/bookings", map[string]any{"startsAt": at}), 201, nil)
+	check(t, request(h, nil, "GET", list, nil), 200, &entries)
+	if len(entries) != 1 || entries[0].SentAt != nil {
+		t.Fatal("missing pending booking")
+	}
+	if err := s.deliver(t.Context(), receiver.Client(), s.demoURL); err != nil {
+		t.Fatal(err)
+	}
+	log := request(h, nil, "GET", list, nil)
+	check(t, log, 200, &entries)
+	if len(entries) != 1 || entries[0].Attempts != 1 || entries[0].SentAt == nil {
+		t.Fatal("missing delivery result")
+	}
+	for _, private := range []string{"Соколова", "Анна", "+7999", "client", "calendar", "startsAt"} {
+		if bytes.Contains(log.Body.Bytes(), []byte(private)) {
+			t.Errorf("demo exposed %q", private)
+		}
 	}
 }
 

@@ -26,8 +26,7 @@ export interface Session {
 
 export const session = ref<Session>({ user: null, calendar: null })
 // Cookies are shared between tabs. Never submit the previous account's form after a switch.
-const sessionChanges = new BroadcastChannel('slotbook-session')
-sessionChanges.onmessage = () => location.reload()
+export const sessionChanges = new BroadcastChannel('slotbook-session')
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {

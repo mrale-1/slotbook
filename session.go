@@ -51,6 +51,30 @@ func validName(s string) bool {
 	return utf8.RuneCountInString(s) <= 60 && strings.IndexFunc(s, unicode.IsLetter) >= 0 && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
+var unknownPhone = problem{404, "Аккаунт не найден. Проверьте номер или зарегистрируйтесь."}
+
+func (s *server) checkLogin(w http.ResponseWriter, r *http.Request) error {
+	var in struct {
+		Phone string `json:"phone"`
+	}
+	if err := decode(r, &in); err != nil {
+		return err
+	}
+	phone := normalizePhone(in.Phone)
+	if phone == "" {
+		return problem{400, "Проверьте номер телефона."}
+	}
+	var exists bool
+	if err := s.db.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM users WHERE phone=$1)", phone).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return unknownPhone
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 func (s *server) signIn(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		user
@@ -95,7 +119,7 @@ func (s *server) signIn(w http.ResponseWriter, r *http.Request) error {
 	var id int64
 	err = tx.QueryRow(ctx, "SELECT id FROM users WHERE phone=$1", in.Phone).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return problem{404, "Аккаунт не найден. Проверьте номер или зарегистрируйтесь."}
+		return unknownPhone
 	}
 	if err != nil {
 		return err

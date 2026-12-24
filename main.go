@@ -21,7 +21,8 @@ import (
 var schema string
 
 type server struct {
-	db *pgxpool.Pool
+	db      *pgxpool.Pool
+	demoURL string
 }
 
 func main() {
@@ -47,13 +48,14 @@ func run(ctx context.Context) error {
 	}
 
 	s := server{db: db}
+	webhook := os.Getenv("WEBHOOK_URL")
+	if webhook == "" || webhook == localWebhook {
+		s.demoURL = localWebhook
+		webhook = localWebhook
+	}
 	srv := &http.Server{
 		Addr: ":8080", Handler: s.routes(),
 		ReadTimeout: 5 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: time.Minute,
-	}
-	webhook := os.Getenv("WEBHOOK_URL")
-	if webhook == "" {
-		webhook = "http://127.0.0.1:8080/demo/webhook"
 	}
 
 	done := make(chan error, 1)
@@ -72,6 +74,7 @@ func run(ctx context.Context) error {
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/session/check", api(s.checkLogin))
 	mux.HandleFunc("POST /api/session", api(s.signIn))
 	mux.HandleFunc("DELETE /api/session", api(s.signOut))
 	mux.HandleFunc("GET /api/me", api(s.me))
@@ -81,7 +84,13 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /api/calendars/{slug}/bookings", s.private(s.book))
 	mux.HandleFunc("GET /api/bookings", s.private(s.visits))
 	mux.HandleFunc("DELETE /api/bookings/{id}", s.private(s.cancel))
-	mux.HandleFunc("POST /demo/webhook", api(demoWebhook))
+	pages := []string{"/{$}", "/login", "/schedule", "/agenda", "/bookings", "/c/{slug}"}
+	if s.demoURL != "" {
+		pages = append(pages, "/demo/webhooks")
+		mux.HandleFunc("POST /demo/webhook", api(demoWebhook))
+		mux.HandleFunc("GET /api/demo/webhooks", api(s.deliveries))
+		mux.HandleFunc("POST /api/demo/webhooks/test", api(s.testWebhook))
+	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.Ping(r.Context()); err != nil {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -93,7 +102,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /favicon.svg", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, "web/dist/favicon.svg")
 	})
-	for _, path := range []string{"/{$}", "/login", "/schedule", "/agenda", "/bookings", "/c/{slug}"} {
+	for _, path := range pages {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")

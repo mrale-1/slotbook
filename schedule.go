@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,7 +36,7 @@ type calendar struct {
 	schedule
 }
 
-func (s schedule) validate() error {
+func (s schedule) validateAndSort() error {
 	if utf8.RuneCountInString(s.Business) > 90 {
 		return problem{400, "Сократите название до 90 символов."}
 	}
@@ -44,14 +46,18 @@ func (s schedule) validate() error {
 	if len(s.Hours) == 0 {
 		return problem{400, "Выберите хотя бы один рабочий день."}
 	}
-	var seen [8]bool
-	for _, h := range s.Hours {
-		if h.Day < 1 || h.Day > 7 || seen[h.Day] {
-			return problem{400, "Для каждого дня укажите один интервал."}
+	slices.SortFunc(s.Hours, func(a, b workday) int {
+		return cmp.Or(cmp.Compare(a.Day, b.Day), cmp.Compare(a.Start, b.Start))
+	})
+	for i, h := range s.Hours {
+		if h.Day < 1 || h.Day > 7 {
+			return problem{400, "Проверьте день недели."}
 		}
-		seen[h.Day] = true
 		if h.Start < 0 || h.Start >= 1440 || h.End > 1440 || h.End <= h.Start || h.Start%30 != 0 || (h.End-h.Start)%60 != 0 {
 			return problem{400, "Рабочий интервал должен состоять из целых часов."}
+		}
+		if i > 0 && h.Day == s.Hours[i-1].Day && h.Start < s.Hours[i-1].End {
+			return problem{400, "Рабочие интервалы одного дня пересекаются."}
 		}
 	}
 	return nil
@@ -64,17 +70,16 @@ func midnight(t time.Time) time.Time {
 
 func (s schedule) starts(day time.Time) []time.Time {
 	weekday := (int(day.Weekday())+6)%7 + 1
+	var slots []time.Time
 	for _, h := range s.Hours {
 		if h.Day != weekday {
 			continue
 		}
-		slots := make([]time.Time, 0, (h.End-h.Start)/60)
 		for t := h.Start; t+60 <= h.End; t += 60 {
 			slots = append(slots, day.Add(time.Duration(t)*time.Minute))
 		}
-		return slots
 	}
-	return nil
+	return slots
 }
 
 func (s schedule) includes(t time.Time) bool {
@@ -92,7 +97,7 @@ func (s *server) saveSchedule(w http.ResponseWriter, r *http.Request, u user) er
 		return err
 	}
 	in.Business = strings.TrimSpace(in.Business)
-	if err := in.validate(); err != nil {
+	if err := in.validateAndSort(); err != nil {
 		return err
 	}
 
